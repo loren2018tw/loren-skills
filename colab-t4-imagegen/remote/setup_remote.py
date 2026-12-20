@@ -32,6 +32,7 @@ SERVER = "http://127.0.0.1:8188"
 MODEL_FILES = [
     # FLUX.1 家族
     ("city96/FLUX.1-dev-gguf", "flux1-dev-Q5_K_S.gguf", "unet", 8.0, "flux-dev"),
+    ("t8star/flux.1-dev-abliterated-V2-GGUF", "T8-flux.1-dev-abliterated-V2-GGUF-Q6_K.gguf", "unet", 9.0, "flux-abliterated"),
     ("city96/FLUX.1-schnell-gguf", "flux1-schnell-Q5_K_S.gguf", "unet", 8.0, "flux-schnell"),
     ("QuantStack/FLUX.1-Krea-dev-GGUF", "flux1-krea-dev-Q5_K_S.gguf", "unet", 8.0, "flux-krea"),
     ("QuantStack/FLUX.1-Kontext-dev-GGUF", "flux1-kontext-dev-Q5_K_S.gguf", "unet", 8.0, "flux-kontext"),

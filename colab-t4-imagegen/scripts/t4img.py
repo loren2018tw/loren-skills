@@ -15,6 +15,11 @@ t4img.py — colab-t4-imagegen CLI
   python3 t4img.py stop   --session flux-t4 | --all
   python3 t4img.py status [--session flux-t4]
 
+共用 T4 的手動切換（LLM 與生圖共用同一張卡時；預設 session=qwen4，不會動到待命 watchdog）:
+  python3 t4img.py llm-off    # 停用 llama-server，釋放 VRAM 給生圖
+  python3 t4img.py llm-on     # 先停用 ComfyUI，再啟用 llama-server 並確認 tunnel/API
+  python3 t4img.py comfy-stop # 只停用 ComfyUI 伺服器
+
 （`t4img.py "prompt" --model ...` 會自動視為 generate）
 """
 
@@ -41,6 +46,7 @@ STATE_DIR = Path(os.environ.get("T4IMG_STATE_DIR", str(Path.home() / ".config" /
 KEEP_DIR = STATE_DIR / "keep"
 
 DEFAULT_SESSION = "flux-t4"
+DEFAULT_LLM_SESSION = "qwen4"   # 手動 llm-off / llm-on / comfy-stop 的預設 session（共用 T4 + colab-t4-qwen4 佈局）
 DEFAULT_GPU = "T4"
 DEFAULT_IDLE_MIN = 15          # 用完待命 15 分鐘，沒有新工作就自動關機
 MAX_KEEP_MIN = 240             # keep 最多延長 4 小時，避免忘記關機
@@ -64,6 +70,21 @@ MODELS = {
         "aliases": ["dev", "flux1-dev", "flux-dev", "flux1dev"],
         "speed": "約 2 分鐘 / 張",
         "desc": "FLUX.1 品質最佳、指令跟隨好，適合正式成品",
+    },
+    "flux-abliterated": {
+        "label": "FLUX.1-dev Abliterated v2",
+        "kind": "text2img",
+        "arch": "flux",
+        "template": "flux_abliterated_api.json",
+        "unet": "T8-flux.1-dev-abliterated-V2-GGUF-Q6_K.gguf",
+        "steps": 20,
+        "guidance": 3.5,
+        "has_guidance": True,
+        "needs_ref": False,
+        "size": (1024, 1024),
+        "aliases": ["abliterated", "ablit", "flux-abliterated", "flux-abliterated-v2", "flux-uncensored", "uncensored"],
+        "speed": "約 2–2.5 分鐘 / 張",
+        "desc": "FLUX.1-dev 12B 去除拒絕機制（abliterated v2）Q6_K GGUF，無審查版；結構同 flux-dev",
     },
     "flux-schnell": {
         "label": "FLUX.1-schnell",
@@ -280,6 +301,7 @@ LORAS = {
 MODEL_FILES = [
     # FLUX.1 家族
     ("city96/FLUX.1-dev-gguf", "flux1-dev-Q5_K_S.gguf", "unet", 8.0, "flux-dev"),
+    ("t8star/flux.1-dev-abliterated-V2-GGUF", "T8-flux.1-dev-abliterated-V2-GGUF-Q6_K.gguf", "unet", 9.0, "flux-abliterated"),
     ("city96/FLUX.1-schnell-gguf", "flux1-schnell-Q5_K_S.gguf", "unet", 8.0, "flux-schnell"),
     ("QuantStack/FLUX.1-Krea-dev-GGUF", "flux1-krea-dev-Q5_K_S.gguf", "unet", 8.0, "flux-krea"),
     ("QuantStack/FLUX.1-Kontext-dev-GGUF", "flux1-kontext-dev-Q5_K_S.gguf", "unet", 8.0, "flux-kontext"),
@@ -457,6 +479,31 @@ def active_sessions():
     r = colab("sessions", timeout=120, check=False)
     text = (r.stdout + "\n" + r.stderr).strip()
     return re.findall(r"^\[([^\]]+)\]", text, flags=re.M), text
+
+
+def session_rows(text):
+    """解析 `colab sessions` 輸出成 [(名稱, 原始行)]。"""
+    rows = []
+    for line in (text or "").splitlines():
+        s = line.strip()
+        m = re.match(r"^\[([^\]]+)\]\s*(.*)$", s)
+        if m:
+            rows.append((m.group(1), s))
+    return rows
+
+
+def resolve_target_session(session):
+    """指定 session 不在線時，若有現成的 T4 High-RAM session 就直接沿用，不另開新 session。
+    回傳 (實際使用的 session, 是否沿用既有 session)。沒有現成 session 時原樣傳回，之後才嘗試建立。"""
+    active, text = active_sessions()
+    if session in active:
+        return session, False
+    for name, line in session_rows(text):
+        low = line.lower()
+        if re.search(r"hardware:\s*t4\b", low) and "high-ram" in low:
+            log(f"[t4img] 指定的 session `{session}` 不在線；偵測到現有 T4 High-RAM session `{name}`，直接沿用（不另開新 session）")
+            return name, True
+    return session, False
 
 
 def fill_template(obj, values):
@@ -741,7 +788,7 @@ def setup_session(session, create=True):
         r = colab("new", "-s", session, "--gpu", DEFAULT_GPU, "--high-mem", timeout=900, check=False)
         if r.returncode != 0:
             sys.stderr.write((r.stdout + r.stderr)[-2000:])
-            sys.exit("建立 Colab session 失敗（確認 colab 已登入且帳號有 Colab Pro 額度）")
+            sys.exit("建立 Colab session 失敗：目前沒有可沿用的 T4 High-RAM session，且 colab new 也失敗（確認 colab 已登入、帳號有 Colab Pro 額度，或沒有其他 session 佔用 GPU 配額）")
         active, _ = active_sessions()
         if session not in active:
             sys.exit(f"colab new 結束但 session `{session}` 不在線，請用 `colab sessions` 檢查")
@@ -791,6 +838,84 @@ def run_workflow_remote(session, workflow, timeout):
     return r.returncode, r.stdout + "\n" + r.stderr
 
 
+# --------------------------------------------------------------------------- 手動切換 LLM／ComfyUI
+def require_session(session):
+    active, _ = active_sessions()
+    if session not in active:
+        sys.exit(f"Colab session `{session}` 不在線（用 `colab sessions` 查看，或加 -s 指定其他 session）")
+
+
+def stop_comfy_remote(session):
+    """在遠端停用 ComfyUI 伺服器並等待 VRAM 釋放。"""
+    r = colab("exec", "-s", session, "-f", str(REMOTE_DIR / "stop_comfy.py"),
+              "--timeout", "150", timeout=210, check=False)
+    out = r.stdout + "\n" + r.stderr
+    for line in out.splitlines():
+        s = line.strip()
+        if s.startswith("COMFY_"):
+            log("   " + s)
+    if "COMFY_STOPPED" not in out and "COMFY_NOT_RUNNING" not in out:
+        sys.stderr.write(out[-2500:])
+        sys.exit("停用 ComfyUI 失敗，請看上方輸出。")
+    return out
+
+
+def run_llm_ctl_remote(session, mode):
+    """把 remote/llm_ctl.py 的 __LLM_MODE__ 換成 stop/start 後在遠端執行。"""
+    src = (REMOTE_DIR / "llm_ctl.py").read_text(encoding="utf-8").replace("__LLM_MODE__", mode)
+    fd, path = tempfile.mkstemp(prefix="t4img_llmctl_", suffix=".py")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(src)
+    try:
+        r = colab("exec", "-s", session, "-f", path, "--timeout", "300", timeout=360, check=False)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    out = r.stdout + "\n" + r.stderr
+    for line in out.splitlines():
+        s = line.strip()
+        if s.startswith("LLM_"):
+            log("   " + s)
+    return out
+
+
+def cmd_llm_off(args):
+    """手動停用 llama-server（保留 tunnel；不設定待命 watchdog）。"""
+    session = args.session
+    require_session(session)
+    log(f"⏹ 停用 llama-server（session={session}；保留 tunnel，釋放 VRAM 給生圖用）...")
+    out = run_llm_ctl_remote(session, "stop")
+    if "LLM_STOPPED" not in out and "LLM_NOT_RUNNING" not in out:
+        sys.stderr.write(out[-2500:])
+        sys.exit("停用 llama-server 失敗，請看上方輸出。")
+    log("✅ llama-server 已停用；現在可用 generate 生圖（ComfyUI 會自動啟動）。")
+
+
+def cmd_llm_on(args):
+    """手動啟用 llama-server：先停用 ComfyUI 釋放 VRAM，再啟動 llama-server。"""
+    session = args.session
+    require_session(session)
+    log(f"⏹ 先停用 ComfyUI 釋放 VRAM（session={session}）...")
+    stop_comfy_remote(session)
+    log(f"▶ 啟用 llama-server（session={session}）...")
+    out = run_llm_ctl_remote(session, "start")
+    if "LLM_READY" not in out:
+        sys.stderr.write(out[-2500:])
+        sys.exit("啟用 llama-server 失敗，請看上方輸出。")
+    log("✅ llama-server 已啟用並通過 tunnel／API 檢查。")
+
+
+def cmd_comfy_stop(args):
+    """手動停用 ComfyUI 伺服器（不影響 llama-server）。"""
+    session = args.session
+    require_session(session)
+    log(f"⏹ 停用 ComfyUI 伺服器（session={session}）...")
+    stop_comfy_remote(session)
+    log("✅ ComfyUI 已停用（或本來就沒在跑）。")
+
+
 def probe_remote(session):
     mf = []
     for sub in ("unet", "clip", "vae", "checkpoints", "loras"):
@@ -814,7 +939,7 @@ def probe_remote(session):
 def cmd_models(args):
     log(models_table())
     log("")
-    log("常用別名: dev / schnell / krea / kontext / realvis / juggernaut / anime / zimage / klein / klein-edit")
+    log("常用別名: dev / abliterated / schnell / krea / kontext / realvis / juggernaut / anime / zimage / klein / klein-edit")
     log("")
     log("LoRA（generate 加 --lora 名稱[:強度]，可重複疊加）：")
     log(loras_table())
@@ -824,13 +949,26 @@ def cmd_models(args):
     log("用法: python3 t4img.py generate \"prompt\" --model <id> [--ref 參考圖] [--lora NAME[:STR] ...] [--seed N] ...")
 
 
+def _finish_session(session, args):
+    """結束時決定是否進入待命自動關機；手動管理的共用 session（預設 qwen4）不自動關機。"""
+    no_standby = getattr(args, "no_standby", False) or session == DEFAULT_LLM_SESSION
+    if no_standby:
+        drop_keep(session)
+        why = "--no-standby" if getattr(args, "no_standby", False) else "共用／手動管理 session"
+        log(f"ℹ️ {session} 不設定待命自動關機（{why}）；請自行用 llm-on / stop 管理。")
+    else:
+        arm_standby(session, args.idle_minutes, args.stop_after)
+
+
 def cmd_setup(args):
-    session = args.session
+    session, reused = resolve_target_session(args.session)
+    if reused:
+        args.no_standby = True
     try:
         with busy(session):
             setup_session(session, create=True)
     finally:
-        arm_standby(session, args.idle_minutes, args.stop_after)
+        _finish_session(session, args)
     log("✅ 環境就緒。接著可執行: python3 t4img.py generate \"prompt\" --model <模型id>")
 
 
@@ -945,7 +1083,9 @@ def cmd_generate(args):
         log(json.dumps(workflow, ensure_ascii=False, indent=1))
         return
 
-    session = args.session
+    session, reused = resolve_target_session(args.session)
+    if reused:
+        args.no_standby = True
     out_dir = Path(args.out).expanduser()
     idle_minutes = args.idle_minutes
 
@@ -1054,7 +1194,7 @@ def cmd_generate(args):
             if not local_files:
                 sys.exit(1)
     finally:
-        arm_standby(session, idle_minutes, args.stop_after)
+        _finish_session(session, args)
 
 
 def cmd_sessions(args):
@@ -1126,7 +1266,15 @@ def cmd_status(args):
     log(raw if raw else "（沒有）")
     log("")
     if session not in active:
-        log(f"skill session `{session}`: 不在線")
+        reusable = next(
+            (name for name, line in session_rows(raw)
+             if re.search(r"hardware:\s*t4\b", line.lower()) and "high-ram" in line.lower()),
+            None,
+        )
+        if reusable:
+            log(f"skill session `{session}`: 不在線（但偵測到現有 T4 High-RAM session `{reusable}`，generate／setup 會直接沿用）")
+        else:
+            log(f"skill session `{session}`: 不在線")
         return
     info = read_keep(session) or {}
     exp = info.get("expires")
@@ -1164,9 +1312,10 @@ def build_parser():
     sub.add_parser("models", help="列出可用模型與 LoRA（第一次使用／使用者沒指定模型時先看這個）")
 
     s = sub.add_parser("setup", help="建立／修復 Colab T4 High-RAM session、安裝 ComfyUI＋模型並啟動")
-    s.add_argument("--session", default=DEFAULT_SESSION, help=f"Colab session 名稱（預設 {DEFAULT_SESSION}）")
+    s.add_argument("-s", "--session", default=DEFAULT_SESSION, help=f"Colab session 名稱（預設 {DEFAULT_SESSION}）")
     s.add_argument("--idle-minutes", type=float, default=DEFAULT_IDLE_MIN, help=f"結束後待命分鐘數，0=立即關（預設 {DEFAULT_IDLE_MIN}）")
     s.add_argument("--stop-after", action="store_true", help="做完馬上關機")
+    s.add_argument("--no-standby", action="store_true", help="結束後不進入待命、不啟動自動關機 watchdog（共用 session 用）")
 
     g = sub.add_parser("generate", help="產圖（文生圖，或參考圖模型 flux-kontext / flux2-klein-edit）")
     g.add_argument("prompt", nargs="?", help="正向提示詞（英文最佳；動漫模型可用 Danbooru 標籤）")
@@ -1190,6 +1339,7 @@ def build_parser():
     g.add_argument("--timeout", type=int, default=1200, help="遠端生成逾時秒數（預設 1200）")
     g.add_argument("--idle-minutes", type=float, default=DEFAULT_IDLE_MIN, help=f"完成後待命分鐘數；0=立即關（預設 {DEFAULT_IDLE_MIN}）")
     g.add_argument("--stop-after", action="store_true", help="完成後立即關機，不待命")
+    g.add_argument("--no-standby", action="store_true", help="完成後不進入待命、不啟動自動關機 watchdog（共用 session 用）")
     g.add_argument("--dry-run", action="store_true", help="只印出將送出的 ComfyUI workflow，不執行")
 
     sub.add_parser("sessions", help="列出 Colab session 與待命倒數")
@@ -1204,6 +1354,20 @@ def build_parser():
 
     stt = sub.add_parser("status", help="檢查 colab 登入、餘額、session、遠端 GPU/模型狀態")
     stt.add_argument("--session", default=DEFAULT_SESSION)
+
+    # 共用 T4 手動切換：llama-server ↔ ComfyUI（不動待命 watchdog，使用者自己決定何時開關）
+    lo = sub.add_parser("llm-off", aliases=["llm-stop", "pause-llm"],
+                        help="手動停用 llama-server（保留 tunnel，釋放 VRAM 給生圖用）")
+    lo.add_argument("-s", "--session", default=DEFAULT_LLM_SESSION,
+                    help=f"Colab session 名稱（預設 {DEFAULT_LLM_SESSION}）")
+    ln = sub.add_parser("llm-on", aliases=["llm-start", "resume-llm"],
+                        help="手動啟用 llama-server（先停用 ComfyUI 釋放 VRAM，再啟動並檢查 tunnel/API）")
+    ln.add_argument("-s", "--session", default=DEFAULT_LLM_SESSION,
+                    help=f"Colab session 名稱（預設 {DEFAULT_LLM_SESSION}）")
+    cs = sub.add_parser("comfy-stop", aliases=["stop-comfy"],
+                        help="手動停用 ComfyUI 伺服器（釋放 VRAM，不影響 llama-server）")
+    cs.add_argument("-s", "--session", default=DEFAULT_LLM_SESSION,
+                    help=f"Colab session 名稱（預設 {DEFAULT_LLM_SESSION}）")
     return ap
 
 
@@ -1215,7 +1379,11 @@ def main(argv=None):
         session = rest[rest.index("--session") + 1] if "--session" in rest else DEFAULT_SESSION
         watchdog_main(session)
         return
-    known = {"models", "setup", "generate", "sessions", "keep", "stop", "status"}
+    known = {
+        "models", "setup", "generate", "sessions", "keep", "stop", "status",
+        "llm-off", "llm-stop", "pause-llm", "llm-on", "llm-start", "resume-llm",
+        "comfy-stop", "stop-comfy",
+    }
     # 簡寫：t4img.py "prompt ..." 或 t4img.py --model x "prompt" 都當 generate
     if argv and argv[0] not in known and argv[0] not in ("-h", "--help"):
         argv.insert(0, "generate")
@@ -1235,6 +1403,12 @@ def main(argv=None):
         cmd_stop(args)
     elif args.cmd == "status":
         cmd_status(args)
+    elif args.cmd in ("llm-off", "llm-stop", "pause-llm"):
+        cmd_llm_off(args)
+    elif args.cmd in ("llm-on", "llm-start", "resume-llm"):
+        cmd_llm_on(args)
+    elif args.cmd in ("comfy-stop", "stop-comfy"):
+        cmd_comfy_stop(args)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ license: MIT
 本機只需要 `colab` CLI 與 Python 3（不用本機 GPU、不用開網頁、不用懂 ComfyUI）。`scripts/t4img.py` 會全自動處理：
 
 1. 沒有 session → `colab new --gpu T4 --high-mem` 開一台
-2. 沒有環境 → clone ComfyUI + ComfyUI-GGUF、安裝套件、從 HuggingFace 下載全部模型與精選 LoRA（約 79GB，全部免 token）
+2. 沒有環境 → clone ComfyUI + ComfyUI-GGUF、安裝套件、從 HuggingFace 下載全部模型與精選 LoRA（約 89GB，全部免 token）
 3. 送出 ComfyUI 工作流 → 等生成 → 下載 PNG 與 `.json` 紀錄到本機
 4. **結束後進入待命 15 分鐘**；期間沒有新工作，背景 watchdog 自動 `colab stop` 關機（對話結束也照樣關）。有新工作就重新倒數 15 分鐘
 
@@ -20,7 +20,7 @@ license: MIT
 
 ## 0. 第一次使用：先講花費，再問模型（必做）
 
-先跟使用者說清楚：這個技能會用他的 Google Colab 額度開一台 **T4 High-RAM**（需要 Colab Pro 以上的 `--high-mem` 額度，約 **2.17 運算單元／小時**，開機就計費），冷啟動要先下載約 **79GB** 模型（約 4–6 分鐘），**最後一次使用後待命 15 分鐘會自動關機**。
+先跟使用者說清楚：這個技能會用他的 Google Colab 額度開一台 **T4 High-RAM**（需要 Colab Pro 以上的 `--high-mem` 額度，約 **2.17 運算單元／小時**，開機就計費），冷啟動要先下載約 **89GB** 模型（約 4–6 分鐘），**最後一次使用後待命 15 分鐘會自動關機**。
 
 1. **檢查登入／餘額／現況**：
 
@@ -46,6 +46,7 @@ license: MIT
    |---|---|---|---|---|---|---|
    | `flux-schnell` | 文生圖 | FLUX.1 | 1024×1024 | 4 步 | 約 35–60 秒 | 最快草稿、試構圖、大量出圖 |
    | `flux-dev` | 文生圖 | FLUX.1 | 1024×1024 | 20 步、guidance 3.5 | 約 2–2.5 分鐘 | FLUX.1 品質最佳、指令跟隨好，正式成品 |
+   | `flux-abliterated` | 文生圖 | FLUX.1 | 1024×1024 | 20 步、guidance 3.5 | 約 2–2.5 分鐘 | FLUX.1-dev 去除拒絕機制的無審查版（Abliterated v2，Q6_K GGUF 9.86GB）；結構同 flux-dev，可搭 FLUX LoRA |
    | `flux-krea` | 文生圖 | FLUX.1 | 1024×1024 | 28 步、guidance 4.5 | 約 3 分鐘 | 寫實攝影感、人像、產品質感、光影層次 |
    | `flux-kontext` | 參考圖 | FLUX.1 | 1344×768 | 20 步、guidance 2.5 | 約 4–4.5 分鐘 | 參考圖生成／改圖（角色一致性、換造型換景） |
    | `realvisxl` | 文生圖 | SDXL | 1024×1024 | 30 步、cfg 5、dpmpp_sde/karras | 約 1–1.5 分鐘 | 寫實人像／顏值／膚質；SDXL LoRA 生態完整 |
@@ -55,7 +56,7 @@ license: MIT
    | `flux2-klein` | 文生圖 | FLUX.2 klein 4B | 1024×1024 | 4 步、cfg 1、euler | 約 30–40 秒 | 新一代 FLUX.2 klein 蒸餾版：4 步快出、寫實與世界知識佳（Apache 2.0） |
    | `flux2-klein-edit` | 參考圖 | FLUX.2 klein 4B | 跟隨參考圖（約 1MP） | 4 步、cfg 1、euler | 約 35–45 秒 | 參考圖編輯：依指令改圖／改色／加減物件，快又聽話 |
 
-   別名可用：`schnell`、`dev`、`krea`、`kontext`、`realvis`、`juggernaut`、`anime`、`zimage`、`klein`、`klein-edit` 或完整模型名稱。
+   別名可用：`schnell`、`dev`、`abliterated`、`krea`、`kontext`、`realvis`、`juggernaut`、`anime`、`zimage`、`klein`、`klein-edit` 或完整模型名稱。
 
 ---
 
@@ -103,9 +104,9 @@ license: MIT
 
 | LoRA id | 適用模型 | 預設強度 | 用途／說明 |
 |---|---|---|---|
-| `krea-realism` | flux-dev／krea／schnell | 0.8 | FLUX.1-Krea 專用寫實感（0.6–0.9）：皮膚、真實光影 |
-| `antiblur` | flux-dev／krea／schnell | 0.8 | 去模糊、銳利化（0.6–0.9） |
-| `add-details` | flux-dev／krea／schnell | 0.8 | 增加微細節、材質（0.6–0.9） |
+| `krea-realism` | flux-dev／abliterated／krea／schnell | 0.8 | FLUX.1-Krea 專用寫實感（0.6–0.9）：皮膚、真實光影 |
+| `antiblur` | flux-dev／abliterated／krea／schnell | 0.8 | 去模糊、銳利化（0.6–0.9） |
+| `add-details` | flux-dev／abliterated／krea／schnell | 0.8 | 增加微細節、材質（0.6–0.9） |
 | `detail-tweaker` | realvisxl／juggernautxl／animagine-xl | 1.0 | SDXL 細節滑桿 -3~3（正值加細節 0.8–1.5） |
 | `lightning-4step` | SDXL 三款 | 1.0 | SDXL 4 步加速：搭配 `--steps 4 --cfg 1 --sampler euler --scheduler sgm_uniform` |
 | `zimage-realism` | z-image-turbo | 0.8 | Z-Image 寫實感（0.6–1.0）；提示詞加觸發詞 `Realism` |
@@ -128,6 +129,29 @@ license: MIT
 - 生成途中程式意外中斷時，heartbeat 停止超過 3 分鐘，watchdog 也會自動關機，不會讓機器一直開著燒額度。
 - 想改待命時間：`--idle-minutes N`；`--stop-after` 做完立刻關；`keep` 延長；`stop` 立刻關。
 - 狀態檔在 `~/.config/colab-t4-imagegen/keep/`（可用環境變數 `T4IMG_STATE_DIR` 改位置），內含 `<session>.json` 與 watchdog 日誌 `<session>.log`。
+- **共用 T4（同一 session 也跑 `colab-t4-qwen4` 的 llama-server）**：預設 session `qwen4` 不套用待命自動關機（`_finish_session` 會略過 arm_standby），也可在任何指令加 `--no-standby` 停用 watchdog，由使用者自己決定何時關機。
+- **沿用現有 T4 High-RAM session**：`generate`／`setup` 時若指定的 session（預設 `flux-t4`）不在線，會先找 `colab sessions` 裡現成的 T4 High-RAM session（例如 `qwen4`）直接沿用，**不另開新 session**（並自動不設待命自動關機）；只有完全沒有現成 T4 High-RAM session 時才會嘗試 `colab new`，建立失敗才報錯。
+
+### 手動切換 LLM ↔ ComfyUI（`llm-off` / `llm-on` / `comfy-stop`）
+
+LLM 與 ComfyUI 共用同一張 T4 的 15 GB VRAM，需要手動切換時（預設 session `qwen4`，可用 `-s` 改）：
+
+```bash
+# 1) 生圖前：手動停用 llama-server（保留 cloudflare tunnel，等待 VRAM 釋放；不設定待命 watchdog）
+<PYTHON> <SKILL_DIR>/scripts/t4img.py llm-off
+
+# 2) 生圖（ComfyUI 沒跑時 generate 會自動啟動它；qwen4 不會被自動關機）
+<PYTHON> <SKILL_DIR>/scripts/t4img.py generate "prompt" --model flux-krea -s qwen4
+
+# 3) 生圖後：手動啟用 llama-server（會先停用 ComfyUI 釋放 VRAM，再啟動 /content/serve.sh，
+#    確認 tunnel 與 /v1/models；mmap 延遲載入約 2–8 秒）
+<PYTHON> <SKILL_DIR>/scripts/t4img.py llm-on
+
+# 只停用 ComfyUI（不開回 LLM）
+<PYTHON> <SKILL_DIR>/scripts/t4img.py comfy-stop
+```
+
+遠端邏輯在 `remote/llm_ctl.py`（`__LLM_MODE__` 由本機替換為 `stop`／`start`）與 `remote/stop_comfy.py`；使用 `/content/serve.sh`、`/content/tunnel.sh`、`/content/api_key.txt` 的 qwen4 佈局。
 
 ---
 
@@ -142,13 +166,16 @@ license: MIT
 | `sessions` | 列出 Colab session 與本技能的待命倒數 |
 | `keep --session flux-t4 --minutes 60` | 延長待命（上限 240 分鐘） |
 | `stop --session flux-t4` 或 `stop --all` | 立即關機 |
+| `llm-off [-s qwen4]`（別名 `llm-stop`／`pause-llm`） | 手動停用 llama-server（保留 tunnel、釋放 VRAM；不碰 watchdog） |
+| `llm-on [-s qwen4]`（別名 `llm-start`／`resume-llm`） | 手動啟用 llama-server：先停用 ComfyUI，再啟動並檢查 tunnel／`/v1/models` |
+| `comfy-stop [-s qwen4]`（別名 `stop-comfy`） | 手動停用 ComfyUI 伺服器釋放 VRAM（不影響 llama-server） |
 | `_watchdog` | 內部用，不要直接呼叫 |
 
 `generate` 參數：
 
 | 參數 | 說明 | 預設 |
 |---|---|---|
-| `--model`, `-m` | 模型 id（**必填**）：見上表 10 個模型 | — |
+| `--model`, `-m` | 模型 id（**必填**）：見上表 11 個模型 | — |
 | `--ref` | 參考圖路徑（`flux-kontext`／`flux2-klein-edit` 必填；會自動上傳到遠端 `ComfyUI/input/ref_<md5前12碼>.<副檔名>`） | — |
 | `--lora` | 疊加 LoRA `NAME[:STRENGTH]`，可重複（已註冊 id 或 `models/loras/` 檔名） | — |
 | `--prompt-file` | 從文字檔讀提示詞（取代 positional prompt） | — |
@@ -165,6 +192,7 @@ license: MIT
 | `--timeout` | 遠端生成逾時秒數 | 1200 |
 | `--idle-minutes` | 完成後待命分鐘數；0 = 立即關 | 15 |
 | `--stop-after` | 完成後立即關機，不待命 | — |
+| `--no-standby` | 完成後不進入待命、不啟動自動關機 watchdog（共用 session 用） | — |
 | `--dry-run` | 只印出會送出的 ComfyUI workflow，不執行 | — |
 
 ---
@@ -176,9 +204,9 @@ license: MIT
 - **ComfyUI 沒回應**：CLI 會自動嘗試 `remote/start_comfy.py`，必要時重跑安裝；仍失敗就執行 `status` 看遠端狀態與日誌。
 - **生成失敗（NODE_ERRORS／OOM）**：降尺寸（1024×1024、896×896、832×1216）、`-n 1`、減少步數或拿掉 LoRA；Z-Image／FLUX.2 的 Qwen3-4B 文字編碼器佔 8GB，若 OOM 可把 `models/clip/qwen_3_4b.safetensors` 換成 `qwen_3_4b_fp8_mixed.safetensors`（5.6GB，詳見 setup_remote.py 的 MODEL_FILES 註解）。
 - **找不到參考圖**：確認本機路徑；支援 jpg/png/webp 等圖片。
-- **冷啟動慢是正常的**：Colab VM 的 `/content` 不保留，每次重新開機都會重新下載約 79GB（Colab 網路快，實測約 4–6 分鐘，視情況）。
+- **冷啟動慢是正常的**：Colab VM 的 `/content` 不保留，每次重新開機都會重新下載約 89GB（Colab 網路快，實測約 4–6 分鐘，視情況）。
 - **模型／LoRA 缺檔**：`status` 會列出缺少的檔案；執行 `setup` 補下載（已下載的檔案會跳過）。
-- **LoRA 報「不適用於模型」**：看 `models` 的適用架構欄；FLUX LoRA 只給 flux-dev／krea／schnell，SDXL LoRA 只給 SDXL 三款，Z-Image LoRA 只給 z-image-turbo。
+- **LoRA 報「不適用於模型」**：看 `models` 的適用架構欄；FLUX LoRA 只給 flux-dev／flux-abliterated／krea／schnell，SDXL LoRA 只給 SDXL 三款，Z-Image LoRA 只給 z-image-turbo。
 - **用了 LoRA 但效果不明顯／過頭**：強度先試 0.5–0.8；FLUX dev/krea 的 LoRA 有時 0.6 左右最自然；SDXL 的 `detail-tweaker` 可到 1.5，負值可減細節。
 
 ---

@@ -10,7 +10,8 @@ colab-t4-imagegen — 遠端安裝腳本 (在 Colab VM 的 kernel 內執行)
   1. 檢查 GPU (需 T4 等 CUDA GPU)
   2. git clone ComfyUI + ComfyUI-GGUF 自訂節點到 /content/ComfyUI
   3. pip 安裝必要套件 (Torch 用 Colab 內建的，不重裝)
-  4. 從 HuggingFace 下載缺少的模型 (FLUX.1 / Z-Image / FLUX.2 klein / SDXL checkpoints / 精選 LoRA，全部免 token，約 76GB)
+  4. 只從 HuggingFace 下載 WANTED_FILES 指定的模型檔案（由本機 CLI 依所選模型帶入；
+     未指定時才下載全部 MODEL_FILES，全部免 token）
   5. (重新)啟動 ComfyUI 伺服器 http://127.0.0.1:8188 並等待就緒
 成功時最後一行印出 SETUP_DONE。
 """
@@ -28,7 +29,7 @@ LOG = "/content/comfyui.log"
 SERVER = "http://127.0.0.1:8188"
 
 # 與 scripts/t4img.py 的 MODEL_FILES 保持同步
-# (HF repo, repo 內路徑, models 子資料夾, 最小檔案大小 GB, 用途標籤)；本機檔名取 basename
+# (HF repo, repo 內路徑, models 子資料夾, 最小檔案大小 GB, 用途標籤[, 本機檔名])；本機檔名省略時取 basename
 MODEL_FILES = [
     # FLUX.1 家族
     ("city96/FLUX.1-dev-gguf", "flux1-dev-Q5_K_S.gguf", "unet", 8.0, "flux-dev"),
@@ -42,6 +43,7 @@ MODEL_FILES = [
     # Z-Image-Turbo 6B
     ("unsloth/Z-Image-Turbo-GGUF", "z-image-turbo-Q5_K_S.gguf", "unet", 4.5, "z-image-turbo"),
     ("Comfy-Org/Z-Image", "split_files/text_encoders/qwen_3_4b.safetensors", "clip", 7.0, "qwen_3_4b (Z-Image/FLUX.2 共用)"),
+    ("BennyDaBall/Qwen3-4b-Z-Image-Turbo-AbliteratedV1", "model.safetensors", "clip", 7.0, "qwen_3_4b_abliterated (Z-Image 無審查文字編碼器)", "qwen_3_4b_abliterated.safetensors"),
     ("Comfy-Org/Z-Image", "split_files/vae/ae.safetensors", "vae", 0.25, "ae (Z-Image VAE)"),
     # FLUX.2 klein 4B（與 Z-Image 共用 qwen_3_4b）
     ("unsloth/FLUX.2-klein-4B-GGUF", "flux-2-klein-4b-Q5_K_M.gguf", "unet", 2.5, "flux2-klein"),
@@ -59,6 +61,9 @@ MODEL_FILES = [
     ("suayptalha/Z-Image-Turbo-Realism-LoRA", "pytorch_lora_weights.safetensors", "loras", 0.06, "lora: zimage-realism"),
     ("wcde/Z-Image-Turbo-DeJPEG-Lora", "dejpeg_lite.safetensors", "loras", 0.1, "lora: dejpeg"),
 ]
+
+# 由 scripts/t4img.py 替換成所選模型／LoRA 的檔名清單；None 代表全部下載
+WANTED_FILES = None  # __WANTED_FILES__
 
 
 def sh(cmd, timeout=1200, check=True):
@@ -112,11 +117,24 @@ def main():
     from huggingface_hub import hf_hub_download
 
     total_new = 0
-    for repo, filename, subdir, min_gb, label in MODEL_FILES:
+    selected_total = 0
+    unselected = 0
+    if WANTED_FILES is not None:
+        known = {(e[5] if len(e) > 5 else os.path.basename(e[1])) for e in MODEL_FILES}
+        unknown = [n for n in WANTED_FILES if n not in known]
+        if unknown:
+            raise SystemExit(f"SETUP_FAILED: WANTED_FILES 有不存在的檔名: {unknown}")
+    for entry in MODEL_FILES:
+        repo, filename, subdir, min_gb, label = entry[:5]
+        local_name = entry[5] if len(entry) > 5 else os.path.basename(filename)
+        if WANTED_FILES is not None and local_name not in WANTED_FILES:
+            unselected += 1
+            continue
+        selected_total += 1
         base_dir = os.path.join(MODELS_DIR, subdir)
-        target = os.path.join(base_dir, os.path.basename(filename))
+        target = os.path.join(base_dir, local_name)
         if os.path.isfile(target) and os.path.getsize(target) / 1e9 >= min_gb:
-            print(f"[skip] {label}: {os.path.basename(filename)} 已存在 ({os.path.getsize(target)/1e9:.2f} GB)", flush=True)
+            print(f"[skip] {label}: {local_name} 已存在 ({os.path.getsize(target)/1e9:.2f} GB)", flush=True)
             continue
         os.makedirs(base_dir, exist_ok=True)
         t0 = time.time()
@@ -128,7 +146,9 @@ def main():
         sz = os.path.getsize(target) / 1e9
         total_new += 1
         print(f"[download] done {label}: {target} ({sz:.2f} GB, {time.time()-t0:.0f}s)", flush=True)
-    if total_new:
+    if WANTED_FILES is not None:
+        print(f"[setup] 所選模型配套檔案 {selected_total} 個（本次新下載 {total_new} 個；未選模型檔案 {unselected} 個不下載）", flush=True)
+    elif total_new:
         print(f"[setup] 本次新下載 {total_new} 個檔案", flush=True)
 
     # 5) 啟動 ComfyUI

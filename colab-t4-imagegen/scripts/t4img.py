@@ -8,12 +8,15 @@ t4img.py — colab-t4-imagegen CLI
 
 常用指令:
   python3 t4img.py models
-  python3 t4img.py setup   [--session flux-t4] [--idle-minutes 15]
+  python3 t4img.py setup   --model z-image-turbo [--session flux-t4] [--idle-minutes 15]
   python3 t4img.py generate "prompt" --model flux-dev [--ref IMG] [--seed N] [--size WxH] ...
   python3 t4img.py sessions
   python3 t4img.py keep   --session flux-t4 --minutes 60
   python3 t4img.py stop   --session flux-t4 | --all
   python3 t4img.py status [--session flux-t4]
+
+setup 只會下載所選模型（--model，可多個）及其 LoRA 的配套檔案；不再預設下載全部模型（--all 才會全部下載）。
+generate 若在線 session 缺少該模型／LoRA 檔案，會自動補下載後重試。
 
 共用 T4 的手動切換（LLM 與生圖共用同一張卡時；預設 session=qwen4，不會動到待命 watchdog）:
   python3 t4img.py llm-off    # 停用 llama-server，釋放 VRAM 給生圖
@@ -207,6 +210,25 @@ MODELS = {
         "speed": "約 1.5 分鐘 / 張",
         "desc": "2026 熱門 6B 蒸餾模型：8 步出圖、指令跟隨與中英文字渲染強，寫實／插畫／設計全能",
     },
+    "z-image-turbo-abliterated": {
+        "label": "Z-Image-Turbo 6B 無審查",
+        "kind": "text2img",
+        "arch": "zimage",
+        "template": "zimage_turbo_abliterated_api.json",
+        "unet": "z-image-turbo-Q5_K_S.gguf",
+        "steps": 8,
+        "guidance": None,
+        "has_guidance": False,
+        "needs_ref": False,
+        "cfg": 1.0,
+        "sampler": "res_multistep",
+        "scheduler": "simple",
+        "negative": "",
+        "size": (1024, 1024),
+        "aliases": ["zimage-abliterated", "z-image-abliterated", "zimage-uncensored", "z-image-uncensored", "z-image-turbo-abliterated", "zimage-turbo-abliterated"],
+        "speed": "約 1.5 分鐘 / 張",
+        "desc": "Z-Image-Turbo + Qwen3-4B Abliterated V1 無審查文字編碼器（其餘設定同 z-image-turbo）",
+    },
     "flux2-klein": {
         "label": "FLUX.2-klein 4B",
         "kind": "text2img",
@@ -297,7 +319,7 @@ LORAS = {
 }
 
 # 需與 remote/setup_remote.py 的 MODEL_FILES 保持同步（status 檢查與下載用）
-# (HF repo, repo 內路徑, models 子資料夾, 最小 GB, 用途標籤) — 本機檔名取 repo 路徑的 basename
+# (HF repo, repo 內路徑, models 子資料夾, 最小 GB, 用途標籤[, 本機檔名]) — 本機檔名省略時取 repo 路徑的 basename
 MODEL_FILES = [
     # FLUX.1 家族
     ("city96/FLUX.1-dev-gguf", "flux1-dev-Q5_K_S.gguf", "unet", 8.0, "flux-dev"),
@@ -311,6 +333,7 @@ MODEL_FILES = [
     # Z-Image-Turbo 6B
     ("unsloth/Z-Image-Turbo-GGUF", "z-image-turbo-Q5_K_S.gguf", "unet", 4.5, "z-image-turbo"),
     ("Comfy-Org/Z-Image", "split_files/text_encoders/qwen_3_4b.safetensors", "clip", 7.0, "qwen_3_4b (Z-Image/FLUX.2 共用)"),
+    ("BennyDaBall/Qwen3-4b-Z-Image-Turbo-AbliteratedV1", "model.safetensors", "clip", 7.0, "qwen_3_4b_abliterated (Z-Image 無審查文字編碼器)", "qwen_3_4b_abliterated.safetensors"),
     ("Comfy-Org/Z-Image", "split_files/vae/ae.safetensors", "vae", 0.25, "ae (Z-Image VAE)"),
     # FLUX.2 klein 4B（與 Z-Image 共用 qwen_3_4b）
     ("unsloth/FLUX.2-klein-4B-GGUF", "flux-2-klein-4b-Q5_K_M.gguf", "unet", 2.5, "flux2-klein"),
@@ -328,6 +351,66 @@ MODEL_FILES = [
     ("suayptalha/Z-Image-Turbo-Realism-LoRA", "pytorch_lora_weights.safetensors", "loras", 0.06, "lora: zimage-realism"),
     ("wcde/Z-Image-Turbo-DeJPEG-Lora", "dejpeg_lite.safetensors", "loras", 0.1, "lora: dejpeg"),
 ]
+
+# 工作流模板中代表「模型檔案」的欄位（用來推導各模型需要下載哪些配套檔案）
+_ASSET_INPUT_KEYS = (
+    "unet_name", "ckpt_name", "clip_name", "clip_name1", "clip_name2", "clip_name3",
+    "vae_name", "lora_name",
+)
+
+
+def _catalog_names():
+    """MODEL_FILES 裡的本機檔名 → entry。"""
+    out = {}
+    for e in MODEL_FILES:
+        name = e[5] if len(e) > 5 else os.path.basename(e[1])
+        out[name] = e
+    return out
+
+
+def model_asset_files(mid):
+    """從模型的工作流模板推導所需配套檔案（UNet／checkpoint、文字編碼器、VAE）。"""
+    tpl = json.loads((WORKFLOWS_DIR / MODELS[mid]["template"]).read_text(encoding="utf-8"))
+    catalog = _catalog_names()
+    files = []
+    for node in tpl.values():
+        inputs = node.get("inputs", {})
+        for key in _ASSET_INPUT_KEYS:
+            v = inputs.get(key)
+            if isinstance(v, str) and v and not v.startswith("__") and v not in files:
+                files.append(v)
+    unknown = [f for f in files if f not in catalog]
+    if unknown:
+        sys.exit(f"內部設定錯誤: 模型 {mid} 的模板需要 {unknown}，但 MODEL_FILES 沒有下載來源")
+    return files
+
+
+def lora_file_for(spec):
+    """setup --lora 用：接受已註冊 LoRA id（可帶 :強度，忽略）或 MODEL_FILES 內的 loras 檔名。"""
+    s = str(spec).split(":", 1)[0].strip()
+    lid = resolve_lora_name(s)
+    if lid:
+        return LORAS[lid]["file"]
+    fn = Path(s).name
+    entry = _catalog_names().get(fn)
+    if entry and entry[2] == "loras":
+        return fn
+    sys.exit(f"未知的 LoRA `{spec}`。已註冊: {', '.join(LORAS)}；或給 MODEL_FILES 內的 loras 檔名。")
+
+
+def collect_wanted_files(model_ids, lora_specs=None):
+    """回傳所選模型＋LoRA 需要下載的檔名（去重、保持順序）。"""
+    wanted = []
+    for mid in model_ids:
+        for fn in model_asset_files(mid):
+            if fn not in wanted:
+                wanted.append(fn)
+    for spec in lora_specs or []:
+        fn = lora_file_for(spec)
+        if fn not in wanted:
+            wanted.append(fn)
+    return wanted
+
 
 # --------------------------------------------------------------------------- 遠端執行小程式
 # 送出 workflow 到 VM 上的 ComfyUI API、等待完成、印出產出檔案路徑 (SAVED ...)
@@ -475,6 +558,25 @@ def resolve_model(name):
     return None
 
 
+def resolve_model_choices(values):
+    """把編號或模型 id（可逗號／空白分隔、可多個）轉成 model id 清單。"""
+    ids = list(MODELS)
+    out = []
+    for raw in values or []:
+        for part in re.split(r"[,\s]+", str(raw).strip()):
+            if not part:
+                continue
+            if part.isdigit() and 1 <= int(part) <= len(ids):
+                mid = ids[int(part) - 1]
+            else:
+                mid = resolve_model(part)
+            if not mid:
+                sys.exit(f"未知的模型 `{part}`。可用：{', '.join(ids)}")
+            if mid not in out:
+                out.append(mid)
+    return out
+
+
 def active_sessions():
     r = colab("sessions", timeout=120, check=False)
     text = (r.stdout + "\n" + r.stderr).strip()
@@ -518,8 +620,8 @@ def fill_template(obj, values):
 
 def models_table():
     lines = []
-    lines.append(f"{'模型 id':<16} {'名稱':<20} {'類型':<6} {'預設尺寸':<11} {'步數':<4} {'guidance/cfg':<12} {'速度 (T4)':<17} 說明")
-    lines.append("-" * 140)
+    lines.append(f"{'模型 id':<28} {'名稱':<24} {'類型':<6} {'預設尺寸':<11} {'步數':<4} {'guidance/cfg':<12} {'速度 (T4)':<17} 說明")
+    lines.append("-" * 160)
     for mid, m in MODELS.items():
         kind = "參考圖" if m["needs_ref"] else "文生圖"
         if m["has_guidance"]:
@@ -529,7 +631,7 @@ def models_table():
         else:
             g = "—"
         size = "%d×%d" % m["size"]
-        lines.append(f"{mid:<16} {m['label']:<20} {kind:<6} {size:<11} {m['steps']:<4} {g:<12} {m['speed']:<17} {m['desc']}")
+        lines.append(f"{mid:<28} {m['label']:<24} {kind:<6} {size:<11} {m['steps']:<4} {g:<12} {m['speed']:<17} {m['desc']}")
     return "\n".join(lines)
 
 
@@ -779,11 +881,12 @@ def arm_standby(session, idle_minutes, stop_after=False):
 
 
 # --------------------------------------------------------------------------- 遠端操作
-def setup_session(session, create=True):
+def setup_session(session, create=True, wanted_files=None):
+    """建立／修復遠端環境；只下載 wanted_files（None=全部 MODEL_FILES，僅供明確全下載時使用）。"""
     active, _ = active_sessions()
     if session not in active:
         if not create:
-            sys.exit(f"Colab session `{session}` 不在線，請先執行 t4img.py setup --session {session}")
+            sys.exit(f"Colab session `{session}` 不在線，請先執行 t4img.py setup --model <id> --session {session}")
         log(f"🚀 建立 Colab session `{session}`（{DEFAULT_GPU} High-RAM）...")
         r = colab("new", "-s", session, "--gpu", DEFAULT_GPU, "--high-mem", timeout=900, check=False)
         if r.returncode != 0:
@@ -794,21 +897,39 @@ def setup_session(session, create=True):
             sys.exit(f"colab new 結束但 session `{session}` 不在線，請用 `colab sessions` 檢查")
         log("   session 已就緒")
 
-    log("📦 遠端環境安裝／檢查（ComfyUI + GGUF 模型；第一次約 2–3 分鐘，已裝過會自動跳過）...")
-    script = REMOTE_DIR / "setup_remote.py"
-    r = colab("exec", "-s", session, "-f", str(script), "--timeout", "1800", timeout=2000, check=False)
+    script_src = (REMOTE_DIR / "setup_remote.py").read_text(encoding="utf-8")
+    marker = "WANTED_FILES = None  # __WANTED_FILES__"
+    if marker not in script_src:
+        sys.exit("內部錯誤: remote/setup_remote.py 缺少 WANTED_FILES 佔位標記")
+    if wanted_files is None:
+        replacement = "WANTED_FILES = None  # 全部 MODEL_FILES"
+    else:
+        ordered = list(dict.fromkeys(wanted_files))
+        replacement = f"WANTED_FILES = {ordered!r}"
+    script_src = script_src.replace(marker, replacement)
+
+    fd, path = tempfile.mkstemp(prefix="t4img_setup_", suffix=".py")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(script_src)
+        if wanted_files is not None:
+            log(f"📦 遠端環境安裝／檢查（只處理所選配套檔案 {len(set(wanted_files))} 個；ComfyUI 已裝過會自動跳過）...")
+        else:
+            log("📦 遠端環境安裝／檢查（ComfyUI + 全部模型；第一次約 2–3 分鐘，已裝過會自動跳過）...")
+        r = colab("exec", "-s", session, "-f", path, "--timeout", "1800", timeout=2000, check=False)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
     out = r.stdout + "\n" + r.stderr
     if "SETUP_DONE" not in out:
         sys.stderr.write(out[-4000:])
         sys.exit("遠端環境安裝失敗，請看上方輸出。")
     for line in out.splitlines():
         s = line.strip()
-        if re.match(r"^(\[download\]|\[skip\]|\[setup\]|GPU:|可用 UNet|可用 checkpoints|總耗時)", s):
-            if s.startswith("[skip]") or s.startswith("[download]"):
-                # 下載細節只在有新下載時顯示，簡短處理
-                log("   " + s)
-            else:
-                log("   " + s)
+        if re.match(r"^(\[download\]|\[setup\]|GPU:|可用 UNet|可用 checkpoints|總耗時)", s):
+            log("   " + s)
     return out
 
 
@@ -919,7 +1040,7 @@ def cmd_comfy_stop(args):
 def probe_remote(session):
     mf = []
     for sub in ("unet", "clip", "vae", "checkpoints", "loras"):
-        mf.append((sub, [os.path.basename(fn) for _, fn, sd, _, _ in MODEL_FILES if sd == sub]))
+        mf.append((sub, [(e[5] if len(e) > 5 else os.path.basename(e[1])) for e in MODEL_FILES if e[2] == sub]))
     code = REMOTE_PROBE.replace("__MODEL_FILES__", repr(mf))
     fd, path = tempfile.mkstemp(prefix="t4img_probe_", suffix=".py")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -939,13 +1060,14 @@ def probe_remote(session):
 def cmd_models(args):
     log(models_table())
     log("")
-    log("常用別名: dev / abliterated / schnell / krea / kontext / realvis / juggernaut / anime / zimage / klein / klein-edit")
+    log("常用別名: dev / abliterated / schnell / krea / kontext / realvis / juggernaut / anime / zimage / zimage-abliterated / klein / klein-edit")
     log("")
     log("LoRA（generate 加 --lora 名稱[:強度]，可重複疊加）：")
     log(loras_table())
     log("")
     log("LoRA 例: --model flux-krea --lora krea-realism:0.8 --lora antiblur:0.6")
     log("提醒: 若使用者沒有指定模型，請先詢問使用者要選哪一個（不要自行預設）。")
+    log("準備環境: python3 t4img.py setup --model <id>[,<id>]（只下載所選模型的配套檔案；--all 才會全部下載）")
     log("用法: python3 t4img.py generate \"prompt\" --model <id> [--ref 參考圖] [--lora NAME[:STR] ...] [--seed N] ...")
 
 
@@ -961,15 +1083,47 @@ def _finish_session(session, args):
 
 
 def cmd_setup(args):
+    # ---- 先選模型，再只下載所選模型的配套檔案（不再預設下載全部）
+    selected_loras = list(args.lora or [])
+    if args.all:
+        selected_models = list(MODELS)
+        selected_loras = list(LORAS)
+    elif args.model:
+        selected_models = resolve_model_choices(args.model)
+    elif sys.stdin.isatty():
+        log(models_table())
+        log("")
+        log("請選擇要準備的模型（可多個，逗號分隔；只會下載所選模型的配套檔案）：")
+        for i, mid in enumerate(MODELS, 1):
+            log(f"  {i}. {mid:<28} {MODELS[mid]['label']}")
+        try:
+            ans = input("編號或模型 id（直接 Enter 取消）: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            ans = ""
+        if not ans:
+            sys.exit("已取消（未選擇模型）")
+        selected_models = resolve_model_choices([ans])
+    else:
+        sys.stderr.write(
+            "缺少 --model：請先列出模型讓使用者選擇，再執行 `t4img.py setup --model <模型id>`"
+            "（可多個、逗號分隔；只下載所選模型配套檔案；要全部下載請加 --all）。\n\n"
+            + models_table() + "\n"
+        )
+        sys.exit(2)
+    wanted = collect_wanted_files(selected_models, selected_loras)
+    log("🎯 準備模型: " + ", ".join(selected_models)
+        + (f"；LoRA: {', '.join(selected_loras)}" if selected_loras else "")
+        + f"（配套檔案 {len(wanted)} 個: {', '.join(wanted)}）")
+
     session, reused = resolve_target_session(args.session)
     if reused:
         args.no_standby = True
     try:
         with busy(session):
-            setup_session(session, create=True)
+            setup_session(session, create=True, wanted_files=wanted)
     finally:
         _finish_session(session, args)
-    log("✅ 環境就緒。接著可執行: python3 t4img.py generate \"prompt\" --model <模型id>")
+    log("✅ 環境就緒。接著可執行: python3 t4img.py generate \"prompt\" --model " + selected_models[0])
 
 
 def cmd_generate(args):
@@ -1044,6 +1198,11 @@ def cmd_generate(args):
     negative = args.negative if args.negative is not None else meta.get("negative", "")
     arch = meta.get("arch", "flux")
     loras = parse_lora_specs(args.lora, mid, arch)
+    wanted_files = collect_wanted_files([mid])
+    catalog_names = _catalog_names()
+    for l in loras:
+        if l["file"] in catalog_names and l["file"] not in wanted_files:
+            wanted_files.append(l["file"])
     sampler_ov, scheduler_ov = args.sampler, args.scheduler
     if (sampler_ov or scheduler_ov) and meta.get("scheduler") == "Flux2Scheduler":
         log(f"[t4img] 注意: {mid} 由 Flux2Scheduler／固定 euler 採樣，--sampler/--scheduler 不適用，已忽略")
@@ -1108,7 +1267,7 @@ def cmd_generate(args):
         with busy(session):
             active, _ = active_sessions()
             if session not in active:
-                setup_session(session, create=True)
+                setup_session(session, create=True, wanted_files=wanted_files)
 
             if meta["needs_ref"]:
                 remote_image = upload_ref(session, args.ref)
@@ -1117,6 +1276,7 @@ def cmd_generate(args):
 
             out = ""
             parsed = False
+            ensured_assets = False
             for attempt in range(1, 4):
                 rc, out = run_workflow_remote(session, workflow, args.timeout)
                 if "COMFY_NOT_RUNNING" in out or "COMFY_NOT_INSTALLED" in out:
@@ -1128,10 +1288,17 @@ def cmd_generate(args):
                         log("   " + [l for l in sout.splitlines() if "SERVER_READY" in l][0])
                         continue
                     if "COMFY_NOT_INSTALLED" in sout or attempt == 1:
-                        setup_session(session, create=False)
+                        setup_session(session, create=False, wanted_files=wanted_files)
                         continue
                     sys.stderr.write(sout[-2500:])
                     sys.exit("無法啟動遠端 ComfyUI")
+                if not ensured_assets and (
+                    "value_not_in_list" in out or any(n in out for n in wanted_files)
+                ) and (rc != 0 or "SUBMIT_ERROR" in out or "NODE_ERRORS" in out):
+                    log("[t4img] 遠端缺少所選模型／LoRA 的檔案，補下載配套檔案後重試...")
+                    setup_session(session, create=False, wanted_files=wanted_files)
+                    ensured_assets = True
+                    continue
                 parsed = True
                 break
             if not parsed:
@@ -1293,11 +1460,22 @@ def cmd_status(args):
     for k in ("comfyui", "gpu", "ram", "disk_content"):
         if k in p:
             log(f"  {k}: {p[k]}")
-    missing = [n for n, sz in p.get("models", {}).items() if sz is None]
-    present = [f"{n} ({sz}GB)" for n, sz in p.get("models", {}).items() if sz is not None]
-    log("  模型已就緒:", ", ".join(present) if present else "（無）")
-    if missing:
-        log("  模型缺少:", ", ".join(missing), "→ 執行 t4img.py setup 補齊")
+    model_sizes = p.get("models", {})
+    ready, partial, absent = [], [], []
+    for mid in MODELS:
+        assets = model_asset_files(mid)
+        missing = [a for a in assets if model_sizes.get(a) is None]
+        if not missing:
+            ready.append(mid)
+        elif len(missing) == len(assets):
+            absent.append(mid)
+        else:
+            partial.append((mid, missing))
+    log("  模型已就緒:", ", ".join(ready) if ready else "（無）")
+    for mid, miss in partial:
+        log(f"  ⚠️ {mid}: 缺少 {', '.join(miss)}（setup --model {mid} 補齊）")
+    if absent:
+        log("  尚未下載的模型:", ", ".join(absent), "→ 用 `setup --model <id>` 只下載所選模型")
 
 
 # --------------------------------------------------------------------------- CLI
@@ -1311,8 +1489,13 @@ def build_parser():
 
     sub.add_parser("models", help="列出可用模型與 LoRA（第一次使用／使用者沒指定模型時先看這個）")
 
-    s = sub.add_parser("setup", help="建立／修復 Colab T4 High-RAM session、安裝 ComfyUI＋模型並啟動")
+    s = sub.add_parser("setup", help="建立／修復 Colab T4 High-RAM session、安裝 ComfyUI 並只下載所選模型的配套檔案")
     s.add_argument("-s", "--session", default=DEFAULT_SESSION, help=f"Colab session 名稱（預設 {DEFAULT_SESSION}）")
+    s.add_argument("-m", "--model", action="append", default=None, metavar="ID[,ID...]",
+                   help="要準備的模型 id（可多個、可重複或逗號分隔；只下載該模型的配套檔案）")
+    s.add_argument("--lora", action="append", default=None, metavar="NAME[:STRENGTH]",
+                   help="一併下載的 LoRA（可重複）")
+    s.add_argument("--all", action="store_true", help="下載全部模型與 LoRA（約 90GB；通常不需要）")
     s.add_argument("--idle-minutes", type=float, default=DEFAULT_IDLE_MIN, help=f"結束後待命分鐘數，0=立即關（預設 {DEFAULT_IDLE_MIN}）")
     s.add_argument("--stop-after", action="store_true", help="做完馬上關機")
     s.add_argument("--no-standby", action="store_true", help="結束後不進入待命、不啟動自動關機 watchdog（共用 session 用）")

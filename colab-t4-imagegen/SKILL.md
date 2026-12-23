@@ -1,16 +1,16 @@
 ---
 name: colab-t4-imagegen
-description: 用 Google Colab 的 T4 High-RAM GPU（ComfyUI + GGUF + SDXL）多模型多 LoRA 產圖：FLUX.1（dev／schnell／krea／kontext）、Z-Image-Turbo、FLUX.2 klein（文生圖／參考圖編輯）、SDXL 寫實與動漫（RealVisXL、Juggernaut XL、Animagine XL），可用 --lora 疊加精選 LoRA。只需本機一支 CLI；自動建立 session、安裝環境、下載模型、出圖回傳，用完待命 15 分鐘，沒有新工作就自動關機。Use when the user asks to 用 Colab/T4 生圖、產圖、文生圖、參考圖生圖、改圖、換造型、角色一致性、加 LoRA、借用 GPU 出圖, or when you need image generation and the local machine has no usable GPU.
+description: 用 Google Colab 的 T4 High-RAM GPU（ComfyUI + GGUF + SDXL）多模型多 LoRA 產圖：FLUX.1（dev／schnell／krea／kontext）、Z-Image-Turbo（含無審查 abliterated 版）、FLUX.2 klein（文生圖／參考圖編輯）、SDXL 寫實與動漫（RealVisXL、Juggernaut XL、Animagine XL），可用 --lora 疊加精選 LoRA。只需本機一支 CLI；自動建立 session、先列模型給使用者選再只下載所選模型的配套檔案、出圖回傳，用完待命 15 分鐘，沒有新工作就自動關機。Use when the user asks to 用 Colab/T4 生圖、產圖、文生圖、參考圖生圖、改圖、換造型、角色一致性、加 LoRA、借用 GPU 出圖, or when you need image generation and the local machine has no usable GPU.
 license: MIT
 ---
 
 # Colab T4 多模型＋LoRA 產圖
 
-借用 Google Colab 的 **T4 High-RAM** GPU（15.6GB VRAM / 53GB RAM，約 2.17 運算單元/小時），跑 **ComfyUI + GGUF 量化的 FLUX.1／Z-Image／FLUX.2 klein + SDXL checkpoints + LoRA**。
+借用 Google Colab 的 **T4 High-RAM** GPU（15GB VRAM / ~51GB RAM，約 1.3–1.5 CU/小時；實際以 Colab「View resources」即時速率為準，費率會浮動），跑 **ComfyUI + GGUF 量化的 FLUX.1／Z-Image／FLUX.2 klein + SDXL checkpoints + LoRA**。
 本機只需要 `colab` CLI 與 Python 3（不用本機 GPU、不用開網頁、不用懂 ComfyUI）。`scripts/t4img.py` 會全自動處理：
 
 1. 沒有 session → `colab new --gpu T4 --high-mem` 開一台
-2. 沒有環境 → clone ComfyUI + ComfyUI-GGUF、安裝套件、從 HuggingFace 下載全部模型與精選 LoRA（約 89GB，全部免 token）
+2. 沒有環境 → clone ComfyUI + ComfyUI-GGUF、安裝套件，再**只下載所選模型的配套檔案**（該模型的 UNet／checkpoint + 文字編碼器 + VAE，全部免 token；不再預設下載全部模型）
 3. 送出 ComfyUI 工作流 → 等生成 → 下載 PNG 與 `.json` 紀錄到本機
 4. **結束後進入待命 15 分鐘**；期間沒有新工作，背景 watchdog 自動 `colab stop` 關機（對話結束也照樣關）。有新工作就重新倒數 15 分鐘
 
@@ -20,7 +20,7 @@ license: MIT
 
 ## 0. 第一次使用：先講花費，再問模型（必做）
 
-先跟使用者說清楚：這個技能會用他的 Google Colab 額度開一台 **T4 High-RAM**（需要 Colab Pro 以上的 `--high-mem` 額度，約 **2.17 運算單元／小時**，開機就計費），冷啟動要先下載約 **89GB** 模型（約 4–6 分鐘），**最後一次使用後待命 15 分鐘會自動關機**。
+先跟使用者說清楚：這個技能會用他的 Google Colab 額度開一台 **T4 High-RAM**（需要 Colab Pro 以上的 `--high-mem` 額度，約 **1.3–1.5 CU／小時**，實際以 Colab「View resources」即時速率為準、費率會浮動；開機就計費），**最後一次使用後待命 15 分鐘會自動關機**。冷啟動只下載所選模型的配套檔案（約 7–14GB，約 1–2 分鐘；若加 `--all` 才下載全部模型約 89GB）。
 
 1. **檢查登入／餘額／現況**：
 
@@ -41,6 +41,8 @@ license: MIT
    - 用提問工具（如 `question`）把選項給使用者選，**不要自己預設**。
    - **需要參考圖的模型（`flux-kontext`、`flux2-klein-edit`）**：順便問「要拿哪張圖當參考？」，並確認檔案路徑存在。
    - 想要更銳利／更細節／更快或特定風格，可順便問要不要加 LoRA（見下方 LoRA 表）。
+   - **選完再跑 `setup --model <模型id>`**（見下一節）：只會下載所選模型的配套檔案；若只要直接生圖，`generate --model <id>` 也會自動下載該模型配套檔案，不需要先手動 `setup`。
+   - ⚠️ **不要**用 `setup --all` 當預設（那會下載全部模型約 89GB）；只有使用者明確要求全部下載才用。
 
    | 模型 id | 類型 | 架構 | 預設尺寸 | 預設步數／設定 | T4 速度 | 什麼時候選 |
    |---|---|---|---|---|---|---|
@@ -53,10 +55,24 @@ license: MIT
    | `juggernautxl` | 文生圖 | SDXL | 1024×1024 | 30 步、cfg 5、dpmpp_2m/karras | 約 1 分鐘 | 攝影／電影感全能（人像、場景、風景、產品） |
    | `animagine-xl` | 文生圖 | SDXL | 1024×1024 | 28 步、cfg 5、euler_ancestral | 約 1 分鐘 | 動漫／插畫（Danbooru 標籤提示詞；漫劇、立繪） |
    | `z-image-turbo` | 文生圖 | Z-Image 6B | 1024×1024 | 8 步、cfg 1、res_multistep | 約 1.5 分鐘 | 2026 熱門蒸餾模型：8 步、指令跟隨強、中英文字渲染佳，寫實／插畫／設計全能 |
+   | `z-image-turbo-abliterated` | 文生圖 | Z-Image 6B | 1024×1024 | 8 步、cfg 1、res_multistep | 約 1.5 分鐘 | Z-Image-Turbo ＋ Qwen3-4B Abliterated V1 無審查文字編碼器；其餘設定同 z-image-turbo，想放寬文字編碼器限制時選 |
    | `flux2-klein` | 文生圖 | FLUX.2 klein 4B | 1024×1024 | 4 步、cfg 1、euler | 約 30–40 秒 | 新一代 FLUX.2 klein 蒸餾版：4 步快出、寫實與世界知識佳（Apache 2.0） |
    | `flux2-klein-edit` | 參考圖 | FLUX.2 klein 4B | 跟隨參考圖（約 1MP） | 4 步、cfg 1、euler | 約 35–45 秒 | 參考圖編輯：依指令改圖／改色／加減物件，快又聽話 |
 
-   別名可用：`schnell`、`dev`、`abliterated`、`krea`、`kontext`、`realvis`、`juggernaut`、`anime`、`zimage`、`klein`、`klein-edit` 或完整模型名稱。
+   別名可用（常用）：`schnell`、`dev`、`abliterated`、`krea`、`kontext`、`realvis`、`juggernaut`、`anime`、`zimage`、`zimage-abliterated`（無審查）／`zimage-uncensored`、`klein`、`klein-edit` 或完整模型名稱。
+
+3. **下載所選模型的配套檔案（setup）**：
+
+   ```bash
+   # 只準備使用者選的模型（可多個，逗號分隔；只下載 UNet/checkpoint + 文字編碼器 + VAE）
+   <PYTHON> <SKILL_DIR>/scripts/t4img.py setup --model z-image-turbo-abliterated
+
+   # 需要 LoRA 時一併下載指定 LoRA（可重複）
+   <PYTHON> <SKILL_DIR>/scripts/t4img.py setup --model flux-krea --lora krea-realism --lora antiblur
+   ```
+
+   - 也可以直接執行 `generate --model <id>`：沒有 session 時會自動建立並只下載該模型配套檔案；在線 session 缺檔時會自動補下載後重試。
+   - 若在終端機直接跑 `setup` 且沒給 `--model`，CLI 會列出模型清單讓你選；由 agent 呼叫時請先問過使用者，再帶 `--model`。
 
 ---
 
@@ -100,7 +116,7 @@ license: MIT
 - `--lora NAME[:STRENGTH]`：`NAME` 可用下表的 id（`_`／`-` 不分、大小寫不分），或直接填 `models/loras/` 下的檔名（如 `my_lora.safetensors:0.8`）。可重複多個，會依序串接 `LoraLoaderModelOnly`。
 - 不寫 `:STRENGTH` 就用該 LoRA 預設強度；強度可負（`detail-tweaker:-1` 降低細節）。
 - 只允許用在對應架構（見表）；用錯架構 CLI 會直接報錯。
-- 新增的模型或 LoRA 第一次使用前，先跑一次 `setup` 補下載（已下載的檔案會自動跳過）。
+- 新增的模型或 LoRA 第一次使用前，用 `setup --model <模型id>`（或 `--lora <LoRA id>`）補下載；`generate` 若發現遠端缺檔也會自動補下載所選模型／LoRA 的檔案（已下載的會跳過）。
 
 | LoRA id | 適用模型 | 預設強度 | 用途／說明 |
 |---|---|---|---|
@@ -109,8 +125,8 @@ license: MIT
 | `add-details` | flux-dev／abliterated／krea／schnell | 0.8 | 增加微細節、材質（0.6–0.9） |
 | `detail-tweaker` | realvisxl／juggernautxl／animagine-xl | 1.0 | SDXL 細節滑桿 -3~3（正值加細節 0.8–1.5） |
 | `lightning-4step` | SDXL 三款 | 1.0 | SDXL 4 步加速：搭配 `--steps 4 --cfg 1 --sampler euler --scheduler sgm_uniform` |
-| `zimage-realism` | z-image-turbo | 0.8 | Z-Image 寫實感（0.6–1.0）；提示詞加觸發詞 `Realism` |
-| `dejpeg` | z-image-turbo | 0.7 | Z-Image 去 JPEG 感、加細節（0.5–1.0） |
+| `zimage-realism` | z-image-turbo／z-image-turbo-abliterated | 0.8 | Z-Image 寫實感（0.6–1.0）；提示詞加觸發詞 `Realism` |
+| `dejpeg` | z-image-turbo／z-image-turbo-abliterated | 0.7 | Z-Image 去 JPEG 感、加細節（0.5–1.0） |
 
 **熱門組合（實測配方）**
 
@@ -160,9 +176,9 @@ LLM 與 ComfyUI 共用同一張 T4 的 15 GB VRAM，需要手動切換時（預�
 | 指令 | 說明 |
 |---|---|
 | `models` | 列出模型、LoRA、速度、預設值與別名 |
-| `status [--session flux-t4]` | 檢查 colab CLI／登入、餘額、sessions、遠端 GPU/RAM/ComfyUI 狀態、模型與 LoRA 是否齊全 |
-| `setup [--session flux-t4] [--idle-minutes 15] [--stop-after]` | 建立／修復 session 與環境（已裝過會自動跳過），結束後待命 |
-| `generate ...` | 產圖（session 不在線或環境缺檔會自動 setup） |
+| `status [--session flux-t4]` | 檢查 colab CLI／登入、餘額、sessions、遠端 GPU/RAM/ComfyUI 狀態、各模型與 LoRA 配套檔案是否齊全 |
+| `setup --model <id> [--model <id2>] [--lora <lora>] [--session flux-t4] [--idle-minutes 15]` | 建立／修復 session 與環境，**只下載所選模型（及指定 LoRA）的配套檔案**；`--all` 才會下載全部模型（約 89GB）；結束後待命 |
+| `generate ...` | 產圖（session 不在線自動 setup 並下載所選模型配套檔案；在線 session 缺該模型／LoRA 檔案會自動補下載重試） |
 | `sessions` | 列出 Colab session 與本技能的待命倒數 |
 | `keep --session flux-t4 --minutes 60` | 延長待命（上限 240 分鐘） |
 | `stop --session flux-t4` 或 `stop --all` | 立即關機 |
@@ -175,7 +191,7 @@ LLM 與 ComfyUI 共用同一張 T4 的 15 GB VRAM，需要手動切換時（預�
 
 | 參數 | 說明 | 預設 |
 |---|---|---|
-| `--model`, `-m` | 模型 id（**必填**）：見上表 11 個模型 | — |
+| `--model`, `-m` | 模型 id（**必填**）：見上表 12 個模型 | — |
 | `--ref` | 參考圖路徑（`flux-kontext`／`flux2-klein-edit` 必填；會自動上傳到遠端 `ComfyUI/input/ref_<md5前12碼>.<副檔名>`） | — |
 | `--lora` | 疊加 LoRA `NAME[:STRENGTH]`，可重複（已註冊 id 或 `models/loras/` 檔名） | — |
 | `--prompt-file` | 從文字檔讀提示詞（取代 positional prompt） | — |
@@ -204,9 +220,9 @@ LLM 與 ComfyUI 共用同一張 T4 的 15 GB VRAM，需要手動切換時（預�
 - **ComfyUI 沒回應**：CLI 會自動嘗試 `remote/start_comfy.py`，必要時重跑安裝；仍失敗就執行 `status` 看遠端狀態與日誌。
 - **生成失敗（NODE_ERRORS／OOM）**：降尺寸（1024×1024、896×896、832×1216）、`-n 1`、減少步數或拿掉 LoRA；Z-Image／FLUX.2 的 Qwen3-4B 文字編碼器佔 8GB，若 OOM 可把 `models/clip/qwen_3_4b.safetensors` 換成 `qwen_3_4b_fp8_mixed.safetensors`（5.6GB，詳見 setup_remote.py 的 MODEL_FILES 註解）。
 - **找不到參考圖**：確認本機路徑；支援 jpg/png/webp 等圖片。
-- **冷啟動慢是正常的**：Colab VM 的 `/content` 不保留，每次重新開機都會重新下載約 89GB（Colab 網路快，實測約 4–6 分鐘，視情況）。
-- **模型／LoRA 缺檔**：`status` 會列出缺少的檔案；執行 `setup` 補下載（已下載的檔案會跳過）。
-- **LoRA 報「不適用於模型」**：看 `models` 的適用架構欄；FLUX LoRA 只給 flux-dev／flux-abliterated／krea／schnell，SDXL LoRA 只給 SDXL 三款，Z-Image LoRA 只給 z-image-turbo。
+- **冷啟動慢是正常的**：Colab VM 的 `/content` 不保留，每次重新開機都會重新下載所選模型的配套檔案（約 7–14GB，Colab 網路快，實測約 1–2 分鐘；全部模型約 89GB，需 `setup --all`）。
+- **模型／LoRA 缺檔**：`status` 會列出各模型是否就緒與缺哪些檔；執行 `setup --model <id>` 補下載該模型配套檔案（已下載的會跳過），或在 `generate` 時自動補下載。
+- **LoRA 報「不適用於模型」**：看 `models` 的適用架構欄；FLUX LoRA 只給 flux-dev／flux-abliterated／krea／schnell，SDXL LoRA 只給 SDXL 三款，Z-Image LoRA 只給 z-image-turbo／z-image-turbo-abliterated。
 - **用了 LoRA 但效果不明顯／過頭**：強度先試 0.5–0.8；FLUX dev/krea 的 LoRA 有時 0.6 左右最自然；SDXL 的 `detail-tweaker` 可到 1.5，負值可減細節。
 
 ---
@@ -217,22 +233,20 @@ LLM 與 ComfyUI 共用同一張 T4 的 15 GB VRAM，需要手動切換時（預�
 colab-t4-imagegen/
 ├── SKILL.md
 ├── scripts/t4img.py            # 本機 CLI（唯一入口）
-├── remote/setup_remote.py      # 遠端安裝：ComfyUI + GGUF + 模型與 LoRA（MODEL_FILES）
+├── remote/setup_remote.py      # 遠端安裝：ComfyUI + GGUF + 只下載 WANTED_FILES 指定的模型檔案（MODEL_FILES 目錄）
 ├── remote/start_comfy.py       # 遠端啟動 ComfyUI
 ├── workflows/                  # ComfyUI API 工作流模板（含 __PROMPT__ 等佔位符）
 │   ├── flux_dev_api.json / flux_schnell_api.json / flux_krea_api.json / flux_kontext_api.json
 │   ├── realvisxl_api.json / juggernautxl_api.json / animaginexl_api.json
-│   ├── zimage_turbo_api.json
+│   ├── zimage_turbo_api.json / zimage_turbo_abliterated_api.json
 │   ├── flux2_klein_api.json / flux2_klein_edit_api.json
 └── references/prompting.md     # 提示詞訣竅、LoRA 組合與各模型範例
 ```
 
 新增模型三步驟：
 
-1. 在 `workflows/` 放一個 ComfyUI API 格式的工作流模板（佔位符：`__PROMPT__`、`__NEGATIVE__`、`__WIDTH__`、`__HEIGHT__`、`__BATCH__`、`__SEED__`、`__STEPS__`、`__CFG__`、`__GUIDANCE__`、`__PREFIX__`，參考圖用 `__IMAGE__`）。
+1. 在 `workflows/` 放一個 ComfyUI API 格式的工作流模板（佔位符：`__PROMPT__`、`__NEGATIVE__`、`__WIDTH__`、`__HEIGHT__`、`__BATCH__`、`__SEED__`、`__STEPS__`、`__CFG__`、`__GUIDANCE__`、`__PREFIX__`，參考圖用 `__IMAGE__`）。模板裡載入器節點的模型檔名（`unet_name`／`ckpt_name`／`clip_name*`／`vae_name`）就是這個模型的「配套檔案」，CLI 會自動從模板推導下載清單，不需另寫對照表。
 2. 在 `scripts/t4img.py` 的 `MODELS` 加一筆：`label`、`kind`、`arch`、`template`、`unet`、`steps`、`guidance`／`cfg`、`has_guidance`、`needs_ref`、`size`、`aliases`、`speed`、`desc`；SDXL 類可加 `sampler`、`scheduler`、`negative`。`arch` 決定可用哪些 LoRA（`flux`／`sdxl`／`zimage`／`flux2`／`flux-kontext`）。
-3. 在 `scripts/t4img.py` 與 `remote/setup_remote.py` 的 `MODEL_FILES` 同步加上下載來源：`(HF repo, repo 內路徑, models 子資料夾, 最小 GB, 用途標籤)`（本機檔名取 basename；repo 內子路徑如 `split_files/...` 會自動搬到子資料夾根）。
+3. 在 `scripts/t4img.py` 與 `remote/setup_remote.py` 的 `MODEL_FILES` 同步加上下載來源：`(HF repo, repo 內路徑, models 子資料夾, 最小 GB, 用途標籤[, 本機檔名])`（本機檔名省略時取 basename；repo 內子路徑如 `split_files/...` 會自動搬到子資料夾根）。之後 `setup --model <id>` 只會處理該模板用到的檔案。
 
-新增 LoRA：在 `scripts/t4img.py` 的 `LORAS` 加一筆（`file`、`archs`、`strength`、`desc`），並在兩邊的 `MODEL_FILES` 加下載來源（`models` 子資料夾用 `loras`）。之後 `models`、`status`、`generate --lora` 就會自動包含。
-
-之後 `models`、`status`、`generate` 就會自動包含新模型與新 LoRA。
+新增 LoRA：在 `scripts/t4img.py` 的 `LORAS` 加一筆（`file`、`archs`、`strength`、`desc`），並在兩邊的 `MODEL_FILES` 加下載來源（`models` 子資料夾用 `loras`）。之後 `models`、`status`、`generate --lora`、`setup --lora` 就會自動包含。
